@@ -1,0 +1,17 @@
+# Секреты
+.env
+*.env
+
+# Виртуальное окружение
+venv/
+env/
+__pycache__/
+*.pyc
+
+# Логи
+*.log
+
+# IDE
+.DS_Store
+.idea/
+.vscode/
