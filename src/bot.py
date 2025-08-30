@@ -4,7 +4,7 @@ import logging
 import os
 from dotenv import load_dotenv
 from telegram import Update, InlineKeyboardMarkup, InlineKeyboardButton
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram.ext import Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters, ContextTypes
 from articles import get_article_title, get_short_content, article_numbers
 
 # Загружаем переменные из .env
@@ -22,7 +22,7 @@ TOKEN = os.getenv("BOT_TOKEN")
 if not TOKEN:
     raise ValueError("Токен не найден! Убедитесь, что он указан в .env как BOT_TOKEN")
 
-# Словарь для сопоставления ключевых слов со статьями
+# Словарь ключевых слов → статьи
 KEYWORDS = {
     "кража": "158",
     "мелкое хищение": "158.1",
@@ -98,7 +98,7 @@ KEYWORDS = {
     "управление транспортным средством": "264"
 }
 
-# Вспомогательная функция для поиска ближайшего номера
+# Вспомогательная функция: найти ближайший номер
 def find_closest_article_number(text):
     text = ''.join(filter(str.isdigit, text))
     if not text:
@@ -108,66 +108,94 @@ def find_closest_article_number(text):
             return num
     return None
 
-# Функция для отправки статьи с кнопкой
+# Получить предыдущую и следующую статью
+def get_prev_next_articles(article_number):
+    try:
+        idx = article_numbers.index(article_number)
+        prev = article_numbers[idx - 1] if idx > 0 else None
+        next_ = article_numbers[idx + 1] if idx < len(article_numbers) - 1 else None
+        return prev, next_
+    except ValueError:
+        return None, None
+
+# Отправить статью с кнопками
 async def send_article(update: Update, context: ContextTypes.DEFAULT_TYPE, article_number: str):
     title = get_article_title(article_number)
     content = get_short_content(article_number)
     url = f"https://www.zakonrf.info/uk/{article_number}/"
 
-    keyboard = [[InlineKeyboardButton("📘 Читать полный текст", url=url)]]
+    # Получаем соседние статьи
+    prev, next_ = get_prev_next_articles(article_number)
+
+    # Создаём кнопки
+    keyboard = []
+
+    if prev:
+        keyboard.append([InlineKeyboardButton("⬅️ Предыдущая статья", callback_data=f"article:{prev}")])
+
+    keyboard.append([InlineKeyboardButton("📘 Читать полный текст", url=url)])
+
+    if next_:
+        keyboard.append([InlineKeyboardButton("➡️ Следующая статья", callback_data=f"article:{next_}")])
+
     reply_markup = InlineKeyboardMarkup(keyboard)
 
     message = f"<b>{title}</b>\n\n{content}"
-    await update.message.reply_text(message, reply_markup=reply_markup, parse_mode='HTML')
+    if hasattr(update, 'message'):
+        await update.message.reply_text(message, reply_markup=reply_markup, parse_mode='HTML')
+    else:
+        await update.callback_query.edit_message_text(message, reply_markup=reply_markup, parse_mode='HTML')
 
-# Обработчик команды /start
+# Обработчик кнопок
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    data = query.data
+    if data.startswith("article:"):
+        article_num = data.split(":")[1]
+        await send_article(query, context, article_num)
+
+# /start
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Привет! Я — бот по Уголовному кодексу РФ.\n"
-        "Отправь номер статьи (например, <code>158</code> или <code>228.1</code>)\n"
-        "или напиши ключевое слово (например, <code>взятка</code>, <code>мошенничество</code>).",
+        "Отправь номер статьи (например, <code>158</code>) или слово (например, <code>взятка</code>).",
         parse_mode='HTML'
     )
 
-# Обработчик текстовых сообщений
+# Обработка текста
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_input = update.message.text.strip().lower()
 
-    # Попробуем найти по ключевым словам
+    # По ключевым словам
     for keyword, article in KEYWORDS.items():
         if keyword in user_input:
             await send_article(update, context, article)
             return
 
-    # Попробуем найти по номеру
-    article_number = None
+    # По номеру
     cleaned = ''.join(filter(lambda x: x.isdigit() or x == '.', user_input)).strip('.')
     if cleaned in article_numbers:
-        article_number = cleaned
-    else:
-        article_number = find_closest_article_number(user_input)
+        await send_article(update, context, cleaned)
+        return
 
-    if article_number and article_number in article_numbers:
-        await send_article(update, context, article_number)
-    else:
-        await update.message.reply_text(
-            "Статья не найдена. Попробуй ввести номер (например, 158) или слово (например, кража, взятка)."
-        )
+    # По ближайшему совпадению
+    found = find_closest_article_number(user_input)
+    if found and found in article_numbers:
+        await send_article(update, context, found)
+        return
 
-# Обработчик ошибок
-async def error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    logger.error(msg="Exception while handling an update:", exc_info=context.error)
+    await update.message.reply_text("Статья не найдена. Попробуй ввести номер (например, 158) или слово (например, кража).")
 
-# Основная функция запуска бота
+# Основная функция
 def main():
     application = Application.builder().token(TOKEN).build()
 
     application.add_handler(CommandHandler("start", start))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    application.add_handler(CallbackQueryHandler(button_handler))
 
-    application.add_error_handler(error_handler)
-
-    # Запуск polling
     application.run_polling(drop_pending_updates=True)
 
 if __name__ == '__main__':
